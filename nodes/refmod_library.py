@@ -1,5 +1,6 @@
 """Metadata-only RefMod library route."""
 import os
+from urllib.parse import quote
 
 from .helper_refmod_format import (
     _refmod_members, _safetensors_path, find_mod_path, iter_refmod_files, list_refmods, read_refmod_meta, refmods_roots,
@@ -15,12 +16,22 @@ def _signature():
         if os.path.isdir(root):
             for path in iter_refmod_files(root):
                 filename = os.path.basename(path)
-                if not filename.casefold().endswith((".safetensors", ".json")):
+                if not filename.casefold().endswith((".safetensors", ".json", ".png")):
                     continue
                 stat = os.stat(path)
                 files.append((os.path.relpath(path, root), stat.st_mtime_ns, stat.st_size))
         parts.append((os.path.realpath(root), tuple(sorted(files))))
     return tuple(parts)
+
+
+def _preview_for_path(path_no_ext):
+    directory, stem = os.path.split(path_no_ext)
+    expected = f"{stem}.png".casefold()
+    for filename in os.listdir(directory):
+        path = os.path.join(directory, filename)
+        if filename.casefold() == expected and os.path.isfile(path):
+            return path
+    return None
 
 
 def library_entries():
@@ -29,6 +40,7 @@ def library_entries():
         entries = []
         for name in list_refmods():
             path = find_mod_path(name)
+            preview = _preview_for_path(path)
             meta = read_refmod_meta(path) or {}
             members = _refmod_members(meta)
             if not members:
@@ -44,7 +56,9 @@ def library_entries():
                                         for member in members],
                             "concept": meta.get("concept_type", "generic"),
                             "description": meta.get("description") or members[0].get("description", ""),
-                            "tokens": tokens or None, "mtime": os.path.getmtime(_safetensors_path(path))})
+                            "tokens": tokens or None, "mtime": os.path.getmtime(_safetensors_path(path)),
+                            **({"preview": f"/dasiwa/refmods/preview?name={quote(name, safe='')}"}
+                               if preview else {})})
         _entries_cache.update(sig=signature, entries=entries)
     return _entries_cache["entries"]
 
@@ -79,4 +93,14 @@ def register_routes(server):
         try:
             return web.json_response(library_entries())
         except (OSError, ValueError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    @server.routes.get("/dasiwa/refmods/preview")
+    async def refmod_preview_route(request):
+        try:
+            path = _preview_for_path(find_mod_path(request.query.get("name", "")))
+            if path is None:
+                raise web.HTTPNotFound()
+            return web.FileResponse(path)
+        except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)

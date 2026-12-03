@@ -78,6 +78,42 @@ def test_library_exposes_member_notes_without_replacing_bundle_description(tmp_p
     ]
 
 
+def test_refmod_preview_is_optional_adjacent_png_and_served(tmp_path, archive, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    _m, _fmt, library = archive
+    monkeypatch.setattr(library, 'refmods_roots', lambda: [str(tmp_path)])
+    monkeypatch.setattr(library, '_entries_cache', {'sig': None, 'entries': []})
+    folder = tmp_path / 'sub'
+    folder.mkdir()
+    save_file({'latent': torch.zeros(1, 24, 1, 2, 2)}, folder / 'My RefMod.safetensors',
+              metadata={'refmod_meta': json.dumps({'kind': 'image'})})
+
+    entry, = library.library_entries()
+    assert 'preview' not in entry
+
+    preview = folder / 'My RefMod.PNG'
+    preview.write_bytes(b'preview-png')
+    entry, = library.library_entries()
+    assert entry['preview'] == '/dasiwa/refmods/preview?name=sub%2FMy%20RefMod'
+
+    async def check():
+        routes = web.RouteTableDef()
+        library.register_routes(types.SimpleNamespace(routes=routes))
+        app = web.Application()
+        app.add_routes(routes)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get('/dasiwa/refmods/preview', params={'name': 'sub/My RefMod'})
+            assert response.status == 200
+            assert response.content_type == 'image/png'
+            assert await response.read() == b'preview-png'
+            preview.unlink()
+            response = await client.get('/dasiwa/refmods/preview', params={'name': 'sub/My RefMod'})
+            assert response.status == 404
+    asyncio.run(check())
+
+
 def test_refmod_detail_http_metadata_only(tmp_path, archive):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer

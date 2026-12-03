@@ -64,3 +64,24 @@ test('source selection alone retains existing distinct saved drafts', () => {
   api.clearContinuitySource();
   assert.equal(api.activePrompt(), 'Older new-clip Forge draft');
 });
+test('RefMod timeline entries carry a preview only when the library has one', () => {
+  const snippet = region('  const refmodTimelineItems = () => {', '  const ensureLayout =');
+  const context = vm.createContext({
+    MAX: { image: 9, video: 3, audio: 3 },
+    displayedItems: () => [],
+    laneForItem: item => item.type,
+    hasAudioEcho: () => false,
+    state: { refmods: [
+      { slot: 1, name: 'has-preview', enabled: true, strength: 1 },
+      { slot: 2, name: 'no-preview', enabled: true, strength: 1 },
+    ] },
+    refModLibrary: { entries: [
+      { name: 'has-preview', kind: 'video', preview: '/dasiwa/refmods/preview?name=has-preview' },
+      { name: 'no-preview', kind: 'audio' },
+    ] },
+  });
+  vm.runInContext(`${snippet}\nglobalThis.timelineItems = refmodTimelineItems;`, context);
+  const items = Array.from(context.timelineItems());
+  assert.equal(items[0].preview, '/dasiwa/refmods/preview?name=has-preview');
+  assert.equal(items[1].preview, null);
+});
