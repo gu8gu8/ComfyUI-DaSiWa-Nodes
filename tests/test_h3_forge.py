@@ -5,16 +5,19 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nodes import h3_forge as forge
+from nodes import h3_forge as forge, h3_prompting
 
 
 def test_mixed_video_audio_labels_match_native_paired_audio_first():
     refs = [{"kind": "video", "stream": "audio"}, {"kind": "video", "stream": "both"}, {"kind": "audio"}]
     lines, _ = forge.format_references(refs, "REF2VA")
+    tag_map = h3_prompting.reference_tag_map(refs)
     assert lines[0].startswith("- <Audio 2>")
     assert lines[1].startswith("- <Video 1>")
     assert lines[2].startswith("- <Audio 1>") and "synchronized" in lines[2]
     assert lines[3].startswith("- <Audio 3>")
+    assert tag_map["<Audio 1>"] is refs[1] and tag_map["<Video 1>"] is refs[1]
+    assert tag_map["<Audio 2>"] is refs[0] and tag_map["<Audio 3>"] is refs[2]
 
 
 def test_reference_intent_and_group_notes():
@@ -31,6 +34,29 @@ def test_reference_intent_and_group_notes():
         assert note in text
     assert "instructions (<Picture 3>): Blue coat" in text
     assert len(pictures) == 4
+
+
+def test_idea_citations_are_preserved_and_missing_ones_use_matching_notes():
+    refs = [
+        {"kind": "image", "instructions": "Keep the blue jacket"},
+        {"kind": "video", "stream": "both", "instructions": "Use its steady camera movement"},
+        {"kind": "audio", "instructions": "Keep the low bell tone"},
+    ]
+    citations = forge.idea_media_citations("Use <Picture 1>, <Audio 1> and <Audio 1>.")
+    assert citations == ["<Picture 1>", "<Audio 1>"]
+    result, warnings = forge.ensure_idea_media_citations(
+        "A dancer steps forward.", "Follow <Picture 1> and <Audio 1>.", refs)
+    assert "<Picture 1>" in result and "Keep the blue jacket" in result
+    assert "<Audio 1>" in result and "Use its steady camera movement" in result
+    assert "low bell tone" not in result
+    assert warnings == []
+
+
+def test_idea_citation_to_missing_reference_warns_without_inventing_it():
+    result, warnings = forge.ensure_idea_media_citations(
+        "A dancer steps forward.", "Use <Video 1>.", [])
+    assert "<Video 1>" not in result
+    assert len(warnings) == 1 and "undefined" in warnings[0]
 
 
 @pytest.mark.parametrize("refs", [
@@ -159,6 +185,18 @@ def test_plain_references_distinguish_image_evidence(draft_context, monkeypatch)
     user = model.calls[0][2]
     assert "The attached images, if present, are chronological frames" not in user
     assert "Tail frame 1" in user and "Only arms" in user
+
+
+def test_continuity_keeps_idea_citations_and_reference_description(draft_context, monkeypatch):
+    _, tail, _ = draft_context
+    model = Model("The dancer steps forward.", False)
+    monkeypatch.setattr(forge, "backends", lambda settings: {"openai": model})
+    result = forge.generate_continuity_draft(
+        {}, "Use <Picture 1> for the raised arms.", str(tail), "openai:test", {},
+        references=[{"kind": "image", "role": "pose", "instructions": "Only the raised arms"}])
+    assert "Exact reference tags named in the new idea" in model.calls[0][2]
+    assert "<Picture 1>" in result["prompt"]
+    assert "Only the raised arms" in result["prompt"]
 
 
 @pytest.mark.parametrize("canvas,ratio", [
@@ -345,6 +383,19 @@ def test_normal_forge_checks_existing_media_citations(monkeypatch):
         "existing_definitions": "<Subject 9>: <Audio 2>"})
     assert any("<Picture 8>" in w for w in result["warnings"])
     assert any("<Audio 2>" in w for w in result["warnings"])
+
+
+def test_normal_forge_keeps_exact_idea_reference_and_description(monkeypatch):
+    model = Model(structured_raw(), False)
+    monkeypatch.setattr(forge, "backends", lambda settings: {"openai": model})
+    refs = [{"kind": "video", "stream": "both", "role": "motion",
+             "instructions": "Keep the slow camera pan", "keep": "the side profile"}]
+    result = forge.generate({"mode": "REF2VA",
+        "brief": "Follow <Video 1> and its <Audio 1>.", "model": "openai:test", "references": refs})
+    details = result["fields"]["ref"]["detailed_description"]
+    assert "<Video 1>" in details and "Keep the slow camera pan" in details
+    assert "<Audio 1>" in details and "Keep the slow camera pan" in details
+    assert "Exact reference tags named in the Idea" in model.calls[0][2]
 
 
 def test_structured_group_split_warning(draft_context, monkeypatch):

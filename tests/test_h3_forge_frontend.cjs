@@ -7,8 +7,17 @@ const { test } = require('node:test');
 function helpers() {
   const file = path.join(__dirname, '..', 'js', 'minimax_h3_forge_state.js');
   const source = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^export /gm, '') : '';
-  return vm.runInNewContext(source + '\n({ forgeReferences: typeof forgeReferences === "function" ? forgeReferences : null, referenceInstructions: typeof referenceInstructions === "function" ? referenceInstructions : null, refPromptFields: typeof refPromptFields === "function" ? refPromptFields : null, refTemplate: typeof refTemplate === "function" ? refTemplate : null, inheritedDefinitions: typeof inheritedDefinitions === "function" ? inheritedDefinitions : null, referenceSnapshot: typeof referenceSnapshot === "function" ? referenceSnapshot : null, referenceTags: typeof referenceTags === "function" ? referenceTags : null })');
+  return vm.runInNewContext(source + '\n({ forgeReferences: typeof forgeReferences === "function" ? forgeReferences : null, referenceInstructions: typeof referenceInstructions === "function" ? referenceInstructions : null, refPromptFields: typeof refPromptFields === "function" ? refPromptFields : null, refTemplate: typeof refTemplate === "function" ? refTemplate : null, inheritedDefinitions: typeof inheritedDefinitions === "function" ? inheritedDefinitions : null, referenceSnapshot: typeof referenceSnapshot === "function" ? referenceSnapshot : null, referenceTags: typeof referenceTags === "function" ? referenceTags : null, referencePreviewKind: typeof referencePreviewKind === "function" ? referencePreviewKind : null })');
 }
+
+test('reference previews match the timeline media, including audio-only video references', () => {
+  const { referencePreviewKind } = helpers();
+  assert.equal(referencePreviewKind({ kind: 'image' }), 'image');
+  assert.equal(referencePreviewKind({ kind: 'video', stream: 'video' }), 'video');
+  assert.equal(referencePreviewKind({ kind: 'video', stream: 'both' }), 'video');
+  assert.equal(referencePreviewKind({ kind: 'video', stream: 'audio' }), 'audio');
+  assert.equal(referencePreviewKind({ kind: 'audio' }), 'audio');
+});
 
 test('pose intent survives a serialized timeline and is not a new subject group', () => {
   const { forgeReferences } = helpers();
@@ -136,7 +145,7 @@ test('Director reference updates persist canonical state and portable packs', ()
   assert.equal(hook.references()[0].instructions, 'Hands only');
   assert.equal(emitted(), 1);
   const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'minimax_h3_director.js'), 'utf8');
-  const portable = vm.runInNewContext(source.match(/  const PORTABLE_ITEM_KEYS = .*;\n  const toPortableItem = .*;/)[0] + '\ntoPortableItem(item)', { item: state.items[0] });
+  const portable = vm.runInNewContext(source.match(/  const PORTABLE_ITEM_KEYS = .*;\r?\n  const toPortableItem = .*;/)[0] + '\ntoPortableItem(item)', { item: state.items[0] });
   assert.equal(portable.forge_instructions, 'Hands only');
   assert.equal(portable.forge_drop, 'clothes');
 });
@@ -346,6 +355,21 @@ test('saved multi-image members retain distinct identities and native kind numbe
   const snapshot = helpers().referenceSnapshot(refs);
   assert.equal(refs.length, 4);
   assert.notEqual(snapshot['<Picture 2>'], snapshot['<Picture 3>']);
+});
+
+test('saved RefMod descriptions can be edited per member and persist in workflow state', () => {
+  const { hook, state, refModLibrary } = directorHook();
+  state.refmods = [{ name: 'bundle.safetensors', slot: 1, enabled: true }];
+  refModLibrary.entries = [{ name: 'bundle.safetensors', kinds: ['image', 'image'],
+    members: [{ description: 'First' }, { description: 'Second' }] }];
+  const refs = hook.references();
+  hook.updateReference(refs[1], { forge_instructions: 'Edited second description' });
+  assert.equal(hook.references()[0].instructions, 'First');
+  assert.equal(hook.references()[1].instructions, 'Edited second description');
+  const restored = directorHook();
+  restored.state.refmods = JSON.parse(JSON.stringify(state.refmods));
+  restored.refModLibrary.entries = refModLibrary.entries;
+  assert.equal(restored.hook.references()[1].instructions, 'Edited second description');
 });
 
 test('the who order is optional: "none" reaches the request, unset stays left to right', () => {

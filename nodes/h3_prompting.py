@@ -190,6 +190,59 @@ def format_references(references, mode):
     return lines, pictures
 
 
+def reference_tag_map(references):
+    """Map each native conditioning tag to the reference that emits it."""
+    paired_total = sum(r.get("kind") == "video" and r.get("stream") == "both" and not r.get("saved_reference") for r in references)
+    counters = {"Picture": 0, "Video": 0, "Audio": paired_total}
+    paired_audio = 0
+    result = {}
+    for ref in references:
+        labels = _STREAM_EMITS.get(ref.get("stream"), ["Video"]) if ref.get("kind") == "video" else [_KIND_LABEL[ref["kind"]]]
+        for label in labels:
+            if label == "Audio" and ref.get("kind") == "video" and ref.get("stream") == "both" and not ref.get("saved_reference"):
+                paired_audio += 1
+                index = paired_audio
+            else:
+                counters[label] += 1
+                index = counters[label]
+            result[f"<{label} {index}>"] = ref
+    return result
+
+
+def idea_media_citations(idea):
+    """Exact numbered reference tags explicitly named by the person."""
+    return list(dict.fromkeys(re.findall(r"<(?:Picture|Video|Audio)\s+\d+>", str(idea or ""))))
+
+
+def ensure_idea_media_citations(text, idea, references):
+    """Keep every valid Idea citation in the prompt and ground missing ones in its note."""
+    available = reference_tag_map(references)
+    additions, warnings = [], []
+    result = str(text or "").strip()
+    for tag in idea_media_citations(idea):
+        ref = available.get(tag)
+        if ref is None:
+            warnings.append(f"Idea cites {tag}, which is undefined in the current references. Add or remap that timeline reference.")
+            continue
+        if not result:
+            warnings.append(f"Generated description omitted {tag}, which is named in the Idea.")
+            continue
+        kind = tag[1:].split(" ", 1)[0]
+        role = {"Picture": "visual", "Video": "motion", "Audio": "audio"}[kind]
+        parts = [f"Use {tag} as the {role} reference for this action."] if tag not in result else []
+        for key, lead in (("instructions", f"Follow the description for {tag}: "),
+                          ("keep", f"Preserve for {tag}: "),
+                          ("drop", f"Leave out for {tag}: ")):
+            note = str(ref.get(key) or "").strip()
+            if note and note not in result:
+                parts.append(lead + note)
+        if parts:
+            additions.append(" ".join(parts))
+    if additions:
+        result = "\n".join(part for part in (result, *additions) if part)
+    return result, warnings
+
+
 # ── The user message: the h3 path of PromptForge's buildUserMessage ───────
 
 # PromptForge's h3 detail ladder is written for a ~10 s clip (see its
@@ -265,6 +318,7 @@ def build_user_message(bundle, brief, mode, duration, detail, creativity, refere
     written (nodes/h3_cast.py)."""
     from .h3_cast import carded_tags, character_cards, frame_cast, framed_cast_lines
     cards = cards or {}
+    idea_citations = idea_media_citations(brief)
     carded = carded_tags(cast, cards) if cast is not None else {}
     card_priority = ("Cast cards supply reference appearance only. Explicit appearance, outfit, setting or style changes in the Idea or Shot instructions take priority over conflicting card traits; preserve all other traits. Never combine a replaced garment or trait with its replacement.")
     if cast is not None:
@@ -272,6 +326,9 @@ def build_user_message(bundle, brief, mode, duration, detail, creativity, refere
     else:
         brief = framed_brief(brief, references, mode)
     lines = [f'Brief: "{str(brief).strip()}"']
+    if idea_citations:
+        lines += ["", "Exact reference tags named in the Idea:", *(f"- {tag}" for tag in idea_citations),
+                  "In Detailed description, keep each tag verbatim and connect it to the matching numbered reference. Use that reference's description/instructions and do not substitute, renumber or merge it with another reference."]
     settings = [f"Creativity: {title_case(creativity)}", f"Mode: {mode}"]
     if duration:
         settings.append(f"Duration: {duration} sec")

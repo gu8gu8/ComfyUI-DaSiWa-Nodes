@@ -2205,8 +2205,15 @@ function install(node) {
       const entry = refModLibrary.entries.find(e => e.name === row.name);
       if (!entry) continue; // Missing files are also skipped by the Director backend.
       const kinds = Array.isArray(entry.kinds) && entry.kinds.length ? entry.kinds : [entry.kind];
+      const descriptions = row.forge_descriptions && typeof row.forge_descriptions === "object" && !Array.isArray(row.forge_descriptions) ? row.forge_descriptions : {};
       kinds.forEach((kind, member) => {
-        if (["image", "video", "audio"].includes(kind)) refs.push({ id: `refmod-${row.slot}-${row.name}-${member}-${kind}`, kind, role: kind === "video" ? "motion" : "subject", stream: kind === "video" ? "video" : undefined, instructions: String(entry.members?.[member]?.description ?? (row.description || entry.description || "")), saved_reference: true });
+        if (["image", "video", "audio"].includes(kind)) {
+          const id = `refmod-${row.slot}-${row.name}-${member}-${kind}`;
+          const hasOverride = typeof descriptions[member] === "string";
+          refs.push({ id, kind, role: kind === "video" ? "motion" : "subject", stream: kind === "video" ? "video" : undefined,
+            instructions: hasOverride ? descriptions[member] : String(entry.members?.[member]?.description ?? (row.description || entry.description || "")),
+            saved_reference: true, item: { id, refmod_slot: row.slot, refmod_name: row.name, refmod_member: member } });
+        }
       });
     }
     return refs;
@@ -2246,8 +2253,16 @@ function install(node) {
         refModLibrary.entries = await response.json(); refModLibrary.loaded = true;
       }
     },
-    updateReference: (id, patch) => {
-      const item = state.items.find(i => i.id === id);
+    updateReference: (reference, patch) => {
+      if (reference && typeof reference === "object" && reference.saved_reference) {
+        const metadata = reference.item;
+        const row = (state.refmods || []).find(candidate => Number(candidate.slot) === Number(metadata?.refmod_slot) && candidate.name === metadata?.refmod_name);
+        if (!row || typeof patch.forge_instructions !== "string") return false;
+        if (!row.forge_descriptions || typeof row.forge_descriptions !== "object" || Array.isArray(row.forge_descriptions)) row.forge_descriptions = {};
+        row.forge_descriptions[metadata.refmod_member] = patch.forge_instructions;
+        emit(); return true;
+      }
+      const item = state.items.find(i => i.id === reference);
       if (!item) return false;
       for (const key of ["forge_role", "forge_instructions", "forge_keep", "forge_drop", "forge_subject_group", "forge_label"]) if (typeof patch[key] === "string") item[key] = patch[key];
       // The picture buttons' extras: empty means the single label says it all,

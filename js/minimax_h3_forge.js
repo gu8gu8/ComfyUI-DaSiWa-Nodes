@@ -7,7 +7,7 @@
 // writing the result back.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { forgeReferences, labelRole, refPromptFields, referenceSnapshot, referenceTags, whoFromBoxes } from "./minimax_h3_forge_state.js";
+import { forgeReferences, labelRole, refPromptFields, referencePreviewKind, referenceSnapshot, referenceTags, whoFromBoxes } from "./minimax_h3_forge_state.js";
 
 // Server addresses live in ComfyUI Settings, never in the workflow, so a
 // downloaded workflow cannot point this machine at a server of its choosing.
@@ -151,7 +151,7 @@ function installStyles() {
   .ds-forge .status.error{color:#ff8a8a}
   .ds-forge .muted{color:#8fa3b2;font-size:12px}
   .ds-forge .refs{display:flex;flex-direction:column;gap:6px}
-  .ds-forge .ref{display:grid;grid-template-columns:48px 70px minmax(190px,250px) 1fr;gap:8px;align-items:center}
+  .ds-forge .ref{display:grid;grid-template-columns:minmax(110px,160px) 70px minmax(190px,250px) minmax(220px,1fr);gap:8px;align-items:center}
   .ds-forge .pick{display:flex;flex-direction:column;gap:5px}
   .ds-forge .kinds,.ds-forge .who,.ds-forge .who-axis{display:flex;flex-wrap:wrap;gap:3px;align-items:center}
   .ds-forge .kinds button,.ds-forge .who button,.ds-forge .who-axis button{padding:2px 8px;font-size:11px;border-radius:999px;position:relative}
@@ -162,7 +162,11 @@ function installStyles() {
   .ds-forge .ref-notes details{font-size:11px;color:#9fb3c2}
   .ds-forge .ref-notes details input{margin-top:4px}
   .ds-forge .ref{align-items:start}
-  .ds-forge .ref img{width:48px;height:36px;object-fit:cover;border-radius:3px;background:#090d11}
+  .ds-forge .ref-preview{display:block;width:100%;max-height:96px;object-fit:contain;border-radius:3px;background:#090d11}
+  .ds-forge .ref audio{height:36px}
+  .ds-forge .ref video{aspect-ratio:16/9}
+  .ds-forge .ref-notes label{font-size:11px}
+  @media(max-width:900px){.ds-forge .ref{grid-template-columns:minmax(100px,1fr) 70px minmax(170px,2fr)}.ds-forge .ref-notes{grid-column:1/-1}}
   .ds-forge pre{white-space:pre-wrap;background:#0b1015;border:1px solid #344452;border-radius:4px;padding:8px;margin:0;min-height:140px;height:240px;flex-shrink:0;resize:vertical;overflow:auto;font:12px/1.45 ui-monospace,monospace}
   .ds-forge .history{display:flex;flex-direction:column;gap:5px;border-top:1px solid #344452;padding-top:9px}
   .ds-forge .history-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -271,7 +275,10 @@ async function open(node) {
   const refs = continuity && (mode !== "REF2VA" || !continuity.use_references) ? [] : referencesFor(hook, node);
   const persistReference = (ref, patch) => {
     if (hook.contextKey?.() !== openedKey) return;
-    if (ref.item && hook.updateReference?.(ref.item.id, patch) !== false) {
+    if (ref.saved_reference && hook.updateReference?.(ref, patch) !== false) {
+      ref.instructions = patch.forge_instructions ?? ref.instructions;
+      openedKey = hook.contextKey?.();
+    } else if (ref.item && hook.updateReference?.(ref.item.id, patch) !== false) {
       for (const [key, value] of Object.entries(patch)) {
         if (["forge_kinds", "forge_who", "forge_who_axis", "forge_boxes"].includes(key) && value === "") delete ref.item[key];
         else ref.item[key] = value;
@@ -748,7 +755,11 @@ async function open(node) {
     const tags = referenceTags(refs);
     for (const [index, ref] of refs.entries()) {
       const name = tags[index].map(tag => tag.slice(1, -1)).join(" + ");
-      const thumb = ref.kind === "image" && ref.path ? el("img", { src: viewUrl(ref.path) }) : el("span", { className: "muted", textContent: ref.saved_reference ? "saved" : ref.kind });
+      const mediaPath = ref.path || (typeof ref.item?.value === "string" ? ref.item.value : "");
+      const previewKind = referencePreviewKind(ref);
+      const thumb = mediaPath
+        ? el(previewKind, { className: "ref-preview", src: viewUrl(mediaPath), ...(previewKind === "image" ? { alt: "" } : { controls: true, preload: "metadata", ...(previewKind === "video" ? { playsInline: true } : {}) }) })
+        : el("span", { className: "muted", textContent: ref.saved_reference ? "saved" : ref.kind });
       let roleCell;
       let instructions = null;
       let people = null, scanPicture = null;
@@ -904,9 +915,8 @@ async function open(node) {
       }
       const notes = el("div", { className: "field ref-notes" });
       instructions = el("textarea", { value: ref.instructions || "", maxLength: 4000, rows: 2, placeholder: INSTRUCTIONS_HINT[ref.easy_role] || (ref.role === "pose" ? INSTRUCTIONS_HINT.pose : "What should this reference contribute? (optional)"), oninput: e => { ref.instructions = e.target.value; persistReference(ref, { forge_instructions: ref.instructions }); } });
-      instructions.setAttribute("aria-label", `${name} reference instructions`);
-      if (ref.saved_reference) instructions.readOnly = true;
-      notes.append(instructions);
+      instructions.setAttribute("aria-label", `${name} reference description`);
+      notes.append(el("label", { textContent: "Description / instructions" }, instructions));
       if (!ref.saved_reference) {
         const extra = el("details", {}, el("summary", { textContent: "Keep / ignore (optional)" }));
         for (const [key, label] of [["keep", "Keep"], ["drop", "Ignore"]]) {

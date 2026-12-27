@@ -63,6 +63,10 @@ export function referenceSnapshot(references) {
   return result;
 }
 
+export function referencePreviewKind(ref) {
+  return ref.kind === "image" ? "image" : ref.kind === "video" && ref.stream !== "audio" ? "video" : "audio";
+}
+
 // REF2VA picture labels (item.forge_label): what each picture is, picked in
 // Forge. "character-2" is Character 2, "group-21" a picture with Characters
 // 2 and 1 in it (2 on the left), and the rest name themselves. Pictures with

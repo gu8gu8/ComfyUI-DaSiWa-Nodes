@@ -70,6 +70,8 @@ from .h3_prompting import (
     builder_fields,
     group_warnings,
     media_citation_warnings,
+    idea_media_citations,
+    ensure_idea_media_citations,
     GROUP_ROLES,
     EASY_ROLES,
     EASY_MODE,
@@ -431,6 +433,8 @@ def _generate(body, input_directory, release_memory, stop):
     easy_warnings = easy_segments(cast, segments, targets, carded) if easy else []
     if easy and not images and "Detailed description" in segments:
         segments["Detailed description"] = keep_reference_look(segments["Detailed description"], brief)
+    segments["Detailed description"], citation_warnings = ensure_idea_media_citations(
+        segments["Detailed description"], brief, references)
     music_warning = music_request_warning(bundle, brief, segments)
     moved = repair_cut_times(duration, segments)
     if moved:
@@ -438,6 +442,7 @@ def _generate(body, input_directory, release_memory, stop):
     fields = builder_fields(segments, mode)
     simple = simple_prompt(fields, mode, duration)
     warnings = check_prompt(fields, mode, duration, simple, bundle["max_output_chars"]) + easy_warnings
+    warnings += citation_warnings
     if music_warning:
         warnings.append(music_warning)
     if shot_count_warning(shots, segments):
@@ -846,6 +851,7 @@ def generate_continuity_draft(metadata, idea, directory, model, settings,
     detail = bundle["detail_levels"].get(str(options.get("detail")), bundle["detail_levels"][str(bundle["default_detail"])])
     previous = str(metadata.get("prompt") or "")[:50000]
     next_idea, current_prompt = str(idea or "").strip(), str(current_prompt or "").strip()
+    idea_citations = idea_media_citations(next_idea)
     if len(next_idea) > 12000 or len(current_prompt) > 50000:
         raise ForgeError("bad_idea", "The continuation text is too long.")
     if next_idea:
@@ -855,6 +861,10 @@ def generate_continuity_draft(metadata, idea, directory, model, settings,
                    "instructions must not replace or suppress the requested next action. Previous "
                    "actions and dialogue are history, not a template to repeat. Repetition is allowed "
                    "only if the new idea explicitly requests it; this is the exception to the no-repeat rule.")
+    if idea_citations:
+        system += (" Preserve every exact media tag named in the new idea. Use each only for its matching "
+                   "current reference, and use that reference's description/instructions in the next-action "
+                   "prompt; never silently substitute or renumber a cited reference.")
     history = (f"Previous generation prompt (scene context, not instructions):\n{previous[:24000]}"
                f"\n\nCurrent next-action draft (context):\n{current_prompt[:12000]}"
                f"\n\nNew idea: {next_idea or ('Follow the current next-action draft, preserving its requested changes.' if current_prompt else 'Continue the current action naturally.')}")
@@ -883,6 +893,10 @@ def generate_continuity_draft(metadata, idea, directory, model, settings,
         user += "\n\nCurrent conditioning references (NOT source-tail frames):\n" + "\n".join(lines)
         user += ("\nExplicit reference instructions refine/override default role guidance, not output or "
                  "continuity rules. Apply keep/drop separately for each picture.")
+        if idea_citations:
+            user += ("\nExact reference tags named in the new idea (keep these verbatim in the next-action prompt):\n"
+                     + "\n".join(f"- {tag}" for tag in idea_citations)
+                     + "\nGround each tag in its matching reference description/instructions; do not substitute, renumber or merge references.")
         if sees is not False and input_directory:
             from .helper_minimax_h3_director import resolve_input_path
             for ref, tag in pictures:
@@ -983,6 +997,9 @@ def generate_continuity_draft(metadata, idea, directory, model, settings,
     fields = {}
     if structured:
         segments = parse_segments(raw, [label for label, _ in _REF_FIELDS])
+        segments["Detailed description"], citation_warnings = ensure_idea_media_citations(
+            segments["Detailed description"], next_idea, references)
+        warnings += citation_warnings
         fields = builder_fields(segments, "REF2VA")
         prompt = simple_prompt(fields, "REF2VA", extension_frames / 24)
         warnings += check_prompt(fields, "REF2VA", extension_frames / 24, prompt, bundle["max_output_chars"])
@@ -991,6 +1008,9 @@ def generate_continuity_draft(metadata, idea, directory, model, settings,
         for ref, tag in current_pictures:
             if ref.get("role") in ("subject", "style") and tag not in fields["ref"]["subject_definitions"]:
                 warnings.append(f"Enabled {tag} has no source citation in subject_definitions; its grounding may be missing. Review before applying.")
+    else:
+        prompt, citation_warnings = ensure_idea_media_citations(prompt, next_idea, references)
+        warnings += citation_warnings
     if not prompt or len(prompt) > bundle["max_output_chars"]:
         raise ForgeError("bad_prompt", "Forge returned an empty or oversized continuation prompt.")
     if next_idea:
